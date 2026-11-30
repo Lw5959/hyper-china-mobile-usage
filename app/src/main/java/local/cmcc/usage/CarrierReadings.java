@@ -12,20 +12,18 @@ import java.util.regex.Pattern;
 
 final class CarrierReadings {
     private static final int MAX_TEXT_LENGTH = 140;
-    private static final int MAX_MOBILE_DESCRIPTION_LENGTH = 2048;
+    private static final int MAX_QUERY_DESCRIPTION_LENGTH = 2048;
     private static final String NUMBER = "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,12})(?:\\.[0-9]{1,4})?";
     private static final String SIZE_VALUE = "(" + NUMBER + ")\\s*(TB|GB|MB|KB|B)";
     private static final String SIZE = SIZE_VALUE + "\\b";
-    private static final Pattern REMAIN = Pattern.compile("剩余\\s*:?\\s*" + SIZE, Pattern.CASE_INSENSITIVE);
-    private static final Pattern USED = Pattern.compile("已用\\s*:?\\s*" + SIZE, Pattern.CASE_INSENSITIVE);
     private static final String MOBILE_TRAFFIC_LABEL = "国内通用流量";
     private static final String FIELD_SEPARATOR = "[\\s,:|、·]*";
-    private static final String MOBILE_AMOUNT_END = "(?![a-z0-9.]|\\s*/)";
-    private static final String MOBILE_REMAIN = "剩余\\s*:?\\s*(?:" + SIZE_VALUE + "|0)" + MOBILE_AMOUNT_END;
-    private static final String MOBILE_USED = "已用\\s*:?\\s*" + SIZE_VALUE + MOBILE_AMOUNT_END;
+    private static final String TRAFFIC_AMOUNT_END = "(?![a-z0-9.]|\\s*/)";
+    private static final String MOBILE_REMAIN = "剩余\\s*:?\\s*(?:" + SIZE_VALUE + "|0)" + TRAFFIC_AMOUNT_END;
+    private static final String SUMMARY_USED = "已用\\s*:?\\s*" + SIZE_VALUE + TRAFFIC_AMOUNT_END;
     private static final Pattern MOBILE_TRAFFIC = Pattern.compile(MOBILE_TRAFFIC_LABEL + FIELD_SEPARATOR
-            + "(?:" + MOBILE_REMAIN + FIELD_SEPARATOR + MOBILE_USED
-            + "|" + MOBILE_USED + FIELD_SEPARATOR + MOBILE_REMAIN + ")", Pattern.CASE_INSENSITIVE);
+            + "(?:" + MOBILE_REMAIN + FIELD_SEPARATOR + SUMMARY_USED
+            + "|" + SUMMARY_USED + FIELD_SEPARATOR + MOBILE_REMAIN + ")", Pattern.CASE_INSENSITIVE);
     private static final Pattern MOBILE_TRAFFIC_DETAILS = Pattern.compile(
             "^(?:共享流量(?=$|\\s|[:|]|剩余|我已使用)|我已使用|流量封顶|可共享|(?:激活|失效)时间)");
     private static final String YUAN_VALUE = "(?:¥\\s*)?(-?" + NUMBER + ")\\s*元?";
@@ -50,6 +48,15 @@ final class CarrierReadings {
             + "\\s*\\|?\\s*总量\\s*:?\\s*" + SIZE, Pattern.CASE_INSENSITIVE);
     private static final Pattern DISPLAYED_YUAN = Pattern.compile("¥\\s*-?" + NUMBER + "(?:\\s*元)?|"
             + "-?" + NUMBER + "\\s*元");
+    private static final Pattern UNICOM_TRAFFIC_TABS = Pattern.compile(
+            "流量" + FIELD_SEPARATOR + "语音" + FIELD_SEPARATOR + "短信");
+    private static final String UNICOM_QUOTA = "(剩余|超出)\\s*:?\\s*(?:" + SIZE_VALUE + "|0(?!\\s*[a-z0-9.]))"
+            + TRAFFIC_AMOUNT_END;
+    private static final Pattern UNICOM_TRAFFIC = Pattern.compile("(?<!\\p{sc=Han})通用流量" + FIELD_SEPARATOR
+            + "(?:\\?" + FIELD_SEPARATOR + ")?(?:" + UNICOM_QUOTA + FIELD_SEPARATOR + SUMMARY_USED
+            + "|" + SUMMARY_USED + FIELD_SEPARATOR + UNICOM_QUOTA + ")", Pattern.CASE_INSENSITIVE);
+    private static final Pattern UNICOM_BALANCE = Pattern.compile("(?<!\\p{sc=Han})剩余话费" + FIELD_SEPARATOR
+            + YUAN_VALUE + FIELD_SEPARATOR + "去交费");
     private static final List<String> UNITS = Arrays.asList("B", "KB", "MB", "GB", "TB");
 
     final String account;
@@ -80,6 +87,7 @@ final class CarrierReadings {
             CarrierReadings balance = balanceFromPage(normalize(input));
             return balance != null ? balance : balanceFromPage(fields);
         }
+        if (carrier == Carrier.UNICOM) return unicomFromPage(normalize(input, MAX_QUERY_DESCRIPTION_LENGTH));
         List<String> text = normalize(input);
         if (carrier == Carrier.TELECOM) {
             if (text.stream().anyMatch(line -> line.contains("当前查询过于频繁"))) return null;
@@ -87,19 +95,12 @@ final class CarrierReadings {
             if (text.contains(carrier.balancePage) && text.contains("余额说明")) {
                 return balanceBeforeAction(text, carrier.balancePage, "去充值");
             }
-        } else if (carrier == Carrier.UNICOM && hasQueryTime(text)) {
-            if (text.contains("流量") && text.contains("语音") && text.contains("短信")) {
-                return trafficFromPage(text, "通用流量");
-            }
-            if (text.contains(carrier.balancePage)) {
-                return balanceBeforeAction(text, carrier.balancePage, "去交费");
-            }
         }
         return null;
     }
 
     static String homeAccount(Carrier carrier, List<String> input) {
-        List<String> text = normalize(input);
+        List<String> text = normalize(input, carrier == Carrier.UNICOM ? MAX_QUERY_DESCRIPTION_LENGTH : MAX_TEXT_LENGTH);
         if (!text.contains(carrier.balancePage) || !text.contains("剩余通用流量")) return null;
         int before;
         if (carrier == Carrier.TELECOM) {
@@ -114,15 +115,19 @@ final class CarrierReadings {
     }
 
     private static boolean hasQueryTime(List<String> text) {
-        return text.stream().anyMatch(line -> line.startsWith("查询时间"));
+        return text.stream().anyMatch(line -> line.contains("查询时间"));
     }
 
     private static List<String> normalize(List<String> input) {
+        return normalize(input, MAX_TEXT_LENGTH);
+    }
+
+    private static List<String> normalize(List<String> input, int maxLength) {
         List<String> text = new ArrayList<>(input.size());
         for (String item : input) {
             if (item == null) continue;
             String cleaned = cleanNode(item).trim();
-            if (cleaned.length() <= MAX_TEXT_LENGTH) addField(text, cleaned);
+            if (cleaned.length() <= maxLength) addField(text, cleaned);
         }
         return text;
     }
@@ -138,7 +143,7 @@ final class CarrierReadings {
     private static List<String> mobileFields(List<String> input) {
         List<String> fields = new ArrayList<>(input.size());
         for (String item : input) {
-            if (item == null || item.length() > MAX_MOBILE_DESCRIPTION_LENGTH) continue;
+            if (item == null || item.length() > MAX_QUERY_DESCRIPTION_LENGTH) continue;
             for (String line : LINE_BREAK.split(cleanNode(item))) {
                 String content = line.trim();
                 Matcher title = MOBILE_QUERY_TITLE.matcher(content);
@@ -203,49 +208,54 @@ final class CarrierReadings {
             int remainingGroup = usedFirst ? 7 : 1;
             Amount remaining = values.group(remainingGroup) == null
                     ? new Amount(BigDecimal.ZERO, used.unit) : amount(values, remainingGroup);
-            if (remaining != null) return trafficReading(text, index, remaining, used);
+            if (remaining != null) return trafficReading(AccountPhone.inHeader(text, index), remaining, used, false);
         }
         return null;
     }
 
-    private static CarrierReadings trafficFromPage(List<String> text, String summaryLabel) {
-        for (int index = 0; index < text.size(); index++) {
-            String title = text.get(index);
-            if (!title.equals(summaryLabel)
-                    && !(title.startsWith(summaryLabel) && title.contains("已用"))) continue;
-            StringBuilder area = new StringBuilder(title);
-            for (int next = index + 1; next < text.size() && next <= index + 8; next++) {
-                String part = text.get(next);
-                // 下方套餐已经包含在汇总中，定向流量也有自己的汇总。
-                if (part.contains("定向流量") || part.contains("流量封顶") || part.contains("通话")
-                        || part.startsWith(summaryLabel)) break;
-                area.append(' ').append(part);
-            }
+    private static CarrierReadings unicomFromPage(List<String> text) {
+        if (!hasQueryTime(text)) return null;
+        // 查询页的页签和卡片可能合并成一个节点，也可能把标签、数值和单位逐个上报。
+        String page = String.join(" ", text);
+        Matcher tabs = UNICOM_TRAFFIC_TABS.matcher(page);
+        if (tabs.find()) return unicomTraffic(page, tabs.end());
+        if (text.contains("流量") && text.contains("语音") && text.contains("短信")) {
+            return unicomTraffic(page, 0);
+        }
+        // 金额必须位于剩余话费标题和交费按钮之间，避免将下方账单或代金券写进余额。
+        Matcher fee = UNICOM_BALANCE.matcher(page);
+        if (!fee.find()) return null;
+        Long balance = cents(fee.group(1));
+        return balance == null ? null : new CarrierReadings(
+                AccountPhone.inHeader(List.of(page.substring(0, fee.start())), 1), null, -1, null, -1, -1, balance);
+    }
 
-            Matcher remain = REMAIN.matcher(area);
-            Matcher used = USED.matcher(area);
-            if (!used.find()) continue;
-            Amount usedAmount = amount(used, 1);
-            if (usedAmount == null) continue;
-            Amount remaining;
-            if (remain.find()) {
-                remaining = amount(remain, 1);
-            } else if (Pattern.compile("剩余\\s*:?\\s*0(?=\\s+已用)").matcher(area).find()) {
-                remaining = new Amount(BigDecimal.ZERO, usedAmount.unit);
-            } else {
-                continue;
-            }
-            if (remaining == null) continue;
-            return trafficReading(text, index, remaining, usedAmount);
+    private static CarrierReadings unicomTraffic(String page, int start) {
+        Matcher values = UNICOM_TRAFFIC.matcher(page);
+        // 两个字段必须紧跟同一个通用流量标题。专属流量或单包明细不能补齐缺失的字段。
+        for (boolean found = values.find(start); found; found = values.find()) {
+            boolean usedFirst = values.group(1) == null;
+            int quotaLabel = usedFirst ? 8 : 1;
+            Amount used = amount(values, usedFirst ? 6 : 4);
+            if (used == null) continue;
+            Amount quota = values.group(quotaLabel + 1) == null
+                    ? new Amount(BigDecimal.ZERO, used.unit) : amount(values, quotaLabel + 1);
+            if (quota == null) continue;
+            boolean exceeded = "超出".equals(values.group(quotaLabel));
+            if (exceeded && quota.gigabytes().compareTo(used.gigabytes()) > 0) continue;
+            String account = AccountPhone.inHeader(List.of(page.substring(0, values.start())), 1);
+            return trafficReading(account, quota, used, exceeded);
         }
         return null;
     }
 
-    private static CarrierReadings trafficReading(List<String> text, int index, Amount remaining, Amount used) {
-        String total = remaining.gigabytes().add(used.gigabytes()).setScale(2, RoundingMode.HALF_UP).toPlainString();
+    private static CarrierReadings trafficReading(String account, Amount quota, Amount used, boolean exceeded) {
+        // 超出量是已用量超过套餐额度的部分，余量按零保存，原始已用量保留给下游判断。
+        BigDecimal total = used.gigabytes().add(exceeded ? quota.gigabytes().negate() : quota.gigabytes());
         long usedBytes = used.bytes();
-        return new CarrierReadings(AccountPhone.inHeader(text, index),
-                remaining.value.toPlainString(), remaining.unit, total, remaining.bytes() + usedBytes, usedBytes, null);
+        long totalBytes = usedBytes + (exceeded ? -quota.bytes() : quota.bytes());
+        return new CarrierReadings(account, exceeded ? "0" : quota.value.toPlainString(), quota.unit,
+                total.setScale(2, RoundingMode.HALF_UP).toPlainString(), totalBytes, usedBytes, null);
     }
 
     private static CarrierReadings telecomTraffic(List<String> text) {

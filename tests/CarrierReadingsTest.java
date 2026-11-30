@@ -167,10 +167,42 @@ public final class CarrierReadingsTest {
                 "流量", "语音", "短信", "通用流量⑦", "剩余：400 MB", "已用：0MB", "定向流量", "剩余：1 GB");
         check(flow != null && "400".equals(flow.trafficValue) && flow.totalBytes == 419_430_400L
                 && "186****1234".equals(flow.account), "联通流量按查询页账号保存");
+        CarrierReadings overage = parse(Carrier.UNICOM, "余量查询", "186****1234", "查询时间：2026-11-30 15:04:52",
+                "流量", "语音", "短信", "更多", "通用流量", "?", "超出：", "1.34", "GB", "已用：192.53 GB",
+                "专属流量", "剩余：9.60 GB", "已用：2.40 GB", "其他流量", "通用流量", "超出：1.34 GB",
+                "已用：192.53 GB", "统付1GB国内通用流量月包", "剩余0MB/共1GB");
+        check(overage != null && "0".equals(overage.trafficValue) && overage.trafficUnit == 3
+                && "191.19".equals(overage.totalGb) && overage.totalBytes == 205_288_699_331L
+                && overage.usedBytes == 206_727_513_375L && "186****1234".equals(overage.account),
+                "联通通用流量超出时余量为零，并从已用量扣掉超出量得到套餐总额");
+        check(parse(Carrier.UNICOM, "余量查询", "186****1234", "查询时间：2026-11-30 15:04:52",
+                "流量", "语音", "短信", "通用流量", "已用：192.53 GB", "专属流量 剩余：9.60 GB 已用：2.40 GB",
+                "其他流量 剩余：10.05 GB 已用：1 GB", "剩余0MB/共1GB") == null,
+                "通用流量汇总缺少余量时，不借用专属、其他流量或单包数字");
+        check(parse(Carrier.UNICOM, "余量查询", "查询时间", "流量", "语音", "短信",
+                "通用流量", "已用1GB", "剩余0 MB/共1GB") == null, "联通单包的剩余与总额不当作汇总");
+        CarrierReadings mergedFlow = parse(Carrier.UNICOM,
+                "余量查询\n186****1234\n查询时间：2026-11-30 15:04:52\n流量 语音 短信 更多\n"
+                + "通用流量 已用 192.53 GB 超出 1.34 GB 专属流量 剩余 9.60 GB 已用 2.40 GB\n"
+                + "统付1GB国内通用流量月包 已用1GB 剩余0MB/共1GB");
+        check(mergedFlow != null && "191.19".equals(mergedFlow.totalGb)
+                && "186****1234".equals(mergedFlow.account), "联通流量支持合并节点和倒序字段");
         CarrierReadings fee = parse(Carrier.UNICOM, "剩余话费", "186****1234", "查询时间：2026-01-01 10:00:00",
                 "剩余话费", "¥", "56.78", "去交费", "上月结转话费", "65.78");
         check(fee != null && Long.valueOf(5678).equals(fee.balanceCents)
                 && "186****1234".equals(fee.account), "联通余额只读去交费上方的汇总");
+        CarrierReadings mergedFee = parse(Carrier.UNICOM, "剩余话费\n186****1234",
+                "查询时间：2026-11-30 15:13:49\n剩余话费 ¥114.94 去交费\n您有100元代金券待领取",
+                "114.94 = 196.84 + 0.00 - 81.90", "本月已消费 ¥81.90", "上月结转话费 ¥196.84");
+        check(mergedFee != null && Long.valueOf(11494).equals(mergedFee.balanceCents)
+                && "186****1234".equals(mergedFee.account), "联通新版话费卡支持合并节点");
+        CarrierReadings bareFee = parse(Carrier.UNICOM, "剩余话费", "186****1234", "查询时间", "剩余话费",
+                "114.94", "去交费", "您有100元代金券待领取", "本月已消费", "81.90元");
+        check(bareFee != null && Long.valueOf(11494).equals(bareFee.balanceCents),
+                "联通新版话费卡在无障碍未读到货币符号时仍能读取汇总");
+        check(parse(Carrier.UNICOM, "剩余话费", "186****1234", "查询时间", "剩余话费", "去交费",
+                "您有100元代金券待领取", "本月已消费", "81.90元") == null,
+                "联通话费汇总缺失时不读取代金券或消费金额");
         check(parse(Carrier.UNICOM, "186****1234", "截至 2026/01/01 10:00", "剩余话费",
                 "56.78元", "去交费") == null, "忽略联通首页的读数");
     }

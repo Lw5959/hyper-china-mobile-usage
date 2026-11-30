@@ -64,11 +64,15 @@ public final class ControlCenterHook implements IXposedHookLoadPackage {
                 String unit = value.isNull(2) ? null : value.getString(2);
                 String balance = value.isNull(3) ? null
                         : BigDecimal.valueOf(value.getLong(3), 2).toPlainString();
-                String[] system = timeColumn < 0 || totalColumn < 0 || usedColumn < 0 || subscriptionColumn < 0
-                        ? null : NativeTraffic.read(provider, context, value.getInt(0), value.getInt(subscriptionColumn),
-                                value.getLong(timeColumn), value.getLong(totalColumn), value.getLong(usedColumn));
+                long total = totalColumn < 0 ? -1 : value.getLong(totalColumn);
+                long used = usedColumn < 0 ? -1 : value.getLong(usedColumn);
+                String[] system = timeColumn < 0 || subscriptionColumn < 0 ? null
+                        : NativeTraffic.read(provider, context, value.getInt(0), value.getInt(subscriptionColumn),
+                                value.getLong(timeColumn), total, used);
                 if (system != null) showingNativeUsage = true;
-                readings.put(value.getString(0), system == null ? new PanelReading(traffic, unit, "1", balance, false)
+                // 实际用量超过套餐时手机管家无法校正，用新查询得到的零余量覆盖旧的系统读数。
+                boolean exceeded = traffic != null && total >= 0 && used > total;
+                readings.put(value.getString(0), system == null ? new PanelReading(traffic, unit, "1", balance, exceeded)
                         : new PanelReading(system[0], system[1], system[2], balance, true));
             }
             if (readings.isEmpty()) return;
@@ -103,11 +107,11 @@ public final class ControlCenterHook implements IXposedHookLoadPackage {
                 for (int index = 0; index < row.length; index++) {
                     row[index] = original.isNull(index) ? null : original.getString(index);
                 }
-                // 已接入原生校正的卡用系统读数，等待校正时用最近一次运营商快照补齐空值。
+                // 原生校正和已确认的超额读数都可更新系统结果，其它查询快照只补齐空值。
                 PanelReading reading = readings.get(row[slotColumn]);
                 if (reading != null) {
                     if (reading.traffic != null && reading.unit != null
-                            && (reading.system || row[trafficValue] == null || row[trafficValue].isEmpty()
+                            && (reading.replaceTraffic || row[trafficValue] == null || row[trafficValue].isEmpty()
                                 || row[trafficType] == null || "-1".equals(row[trafficType]))) {
                         row[trafficType] = reading.type;
                         row[trafficValue] = reading.traffic;
@@ -136,14 +140,14 @@ public final class ControlCenterHook implements IXposedHookLoadPackage {
         final String unit;
         final String type;
         final String balance;
-        final boolean system;
+        final boolean replaceTraffic;
 
-        PanelReading(String traffic, String unit, String type, String balance, boolean system) {
+        PanelReading(String traffic, String unit, String type, String balance, boolean replaceTraffic) {
             this.traffic = traffic;
             this.unit = unit;
             this.type = type;
             this.balance = balance;
-            this.system = system;
+            this.replaceTraffic = replaceTraffic;
         }
     }
 }
