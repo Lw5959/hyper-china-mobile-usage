@@ -60,7 +60,8 @@ final class ReaderLog {
                 + "设备 " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\n"
                 + "系统版本 " + Build.DISPLAY + " / " + Build.VERSION.INCREMENTAL + "\n"
-                + (carrier == null ? "" : carrier.label + " App " + versionOf(context, carrier.packageName) + "\n")
+                + (carrier == null || !carrier.supportsAutomatic() ? ""
+                        : carrier.label + " App " + versionOf(context, carrier.packageName) + "\n")
                 + "导出时间 " + now.format(TIMESTAMP) + "\n\n"
                 + preferences(context).getString(HISTORY_KEY, "暂无读取记录\n");
         ContentResolver resolver = context.getContentResolver();

@@ -325,7 +325,7 @@ public final class MobileReader extends AccessibilityService {
         return switch (carrier) {
             case TELECOM -> telecom;
             case UNICOM -> unicom;
-            case MOBILE -> null;
+            case MOBILE, BROADNET -> null;
         };
     }
 

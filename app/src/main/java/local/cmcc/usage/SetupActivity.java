@@ -23,16 +23,25 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.telephony.SubscriptionManager;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.text.format.DateFormat;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityManager;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -43,15 +52,20 @@ import java.math.RoundingMode;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.regex.Pattern;
 
 public final class SetupActivity extends Activity {
     private static final String[] UNITS = {"B", "KB", "MB", "GB"};
+    private static final Pattern DECIMAL_INPUT = Pattern.compile("[0-9]*(?:\\.[0-9]*)?");
+    private static final Pattern SIGNED_DECIMAL_INPUT = Pattern.compile("-?[0-9]*(?:\\.[0-9]*)?");
     private TextView connection;
     private TextView traffic;
     private TextView cap;
     private TextView trafficTime;
+    private Button manualTrafficButton;
     private TextView balance;
     private TextView balanceTime;
+    private Button manualBalanceButton;
     private Button carrierButton;
     private Button authorize;
     private Button exportLog;
@@ -106,6 +120,9 @@ public final class SetupActivity extends Activity {
         addBelow(usageCard, cap, 5, -1);
         trafficTime = text("", 13, R.color.muted);
         addBelow(usageCard, trafficTime, 7, -1);
+        manualTrafficButton = actionButton("手动配置流量", this::showManualTraffic,
+                R.color.accent_surface, R.color.accent);
+        addBelow(usageCard, manualTrafficButton, 12, -1);
         addBelow(content, usageCard, 22, -1);
 
         LinearLayout balanceCard = card();
@@ -115,6 +132,9 @@ public final class SetupActivity extends Activity {
         addBelow(balanceCard, balance, 4, -1);
         balanceTime = text("", 13, R.color.muted);
         addBelow(balanceCard, balanceTime, 7, -1);
+        manualBalanceButton = actionButton("手动设置话费", this::showManualBalance,
+                R.color.accent_surface, R.color.accent);
+        addBelow(balanceCard, manualBalanceButton, 12, -1);
         addBelow(content, balanceCard, 11, -1);
 
         carrierButton = actionButton("", this::openCarrier,
@@ -125,7 +145,7 @@ public final class SetupActivity extends Activity {
         addBelow(content, authorize, 7, -1);
 
         LinearLayout options = card();
-        displaySwitch = option("控制中心同步", "同步到「移动数据」，手机管家按系统用量扣减。");
+        displaySwitch = option("控制中心同步", "同步到「移动数据」。自动读取时，手机管家按系统用量扣减。");
         options.addView(displaySwitch);
         displaySwitch.setOnCheckedChangeListener((button, enabled) -> Snapshot.setPanelEnabled(this, enabled));
         View line = new View(this);
@@ -241,21 +261,26 @@ public final class SetupActivity extends Activity {
         boolean granted = simPermissionGranted();
         boolean readerEnabled = readerAuthorized();
         boolean reader = readerEnabled && readerConnected();
-        cards = granted ? MobileSim.active(this) : Collections.emptyList();
+        boolean canIdentifyCards = checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
+                == PackageManager.PERMISSION_GRANTED;
+        cards = canIdentifyCards ? MobileSim.active(this) : Collections.emptyList();
         MobileSim.Card sim = selectedCard();
         currentCarrier = sim == null ? null : sim.carrier;
-        String label = !granted ? "识别 SIM 需要电话权限"
+        boolean automatic = currentCarrier != null && currentCarrier.supportsAutomatic();
+        String label = !canIdentifyCards ? "识别 SIM 需要电话权限"
                 : sim == null ? "未识别到运营商 SIM" : sim.label();
         connection.setCompoundDrawablesRelativeWithIntrinsicBounds(
                 0, 0, cards.size() > 1 ? R.drawable.ic_sim_dropdown : 0, 0);
-        String status = !readerEnabled ? "读取服务未开启"
+        String status = sim != null && !automatic ? "手动设置流量和话费"
+                : !readerEnabled ? "读取服务未开启"
                 : reader ? "读取服务已开启 · 已连接" : "读取服务已开启 · 未连接";
         String failure = reader && sim != null ? MobileReader.lastFailure(sim.carrier) : null;
         if (failure != null) status += "\n" + failure;
         connection.setText(label + "\n" + status);
         connection.setClickable(sim != null);
-        carrierButton.setVisibility(currentCarrier == null ? View.GONE : View.VISIBLE);
-        carrierButton.setText(currentCarrier == null ? "" : "打开" + currentCarrier.label);
+        carrierButton.setVisibility(automatic ? View.VISIBLE : View.GONE);
+        carrierButton.setText(automatic ? "打开" + currentCarrier.label : "");
+        authorize.setVisibility(sim == null || automatic ? View.VISIBLE : View.GONE);
         authorize.setText(!granted ? "授予电话权限"
                 : readerEnabled ? "读取服务设置" : "手动开启读取服务");
 
@@ -264,22 +289,44 @@ public final class SetupActivity extends Activity {
         boolean sameSim = stored != null && stored.matches(sim);
         boolean trafficReady = sameSim && stored.hasTraffic(now);
         boolean balanceReady = sameSim && stored.hasBalance(now);
-        traffic.setText(trafficReady ? stored.traffic + " " + UNITS[stored.unit] : "待查询");
-        boolean totalReady = sameSim && stored.hasTotal(now);
-        cap.setVisibility(totalReady ? View.VISIBLE : View.GONE);
-        cap.setText(totalReady ? "总额 " + totalAmount(stored) : "");
-        trafficTime.setText(trafficReady ? updateTime(stored.trafficTime)
-                : queryHint(sim, currentCarrier == null ? null : currentCarrier.trafficPage));
-        balance.setText(balanceReady ? BigDecimal.valueOf(stored.balanceCents, 2).toPlainString() + " 元" : "待查询");
-        balanceTime.setText(balanceReady ? updateTime(stored.balanceTime)
-                : queryHint(sim, currentCarrier == null ? null : currentCarrier.balancePage));
+        ManualTraffic manual = sim == null ? null : Snapshot.manualTraffic(this, sim);
+        if (manual != null) {
+            traffic.setText(ManualTraffic.display(manual.remaining()) + " " + manual.remainingUnit());
+            cap.setVisibility(View.VISIBLE);
+            cap.setText("总额 " + ManualTraffic.display(manual.total()) + " " + manual.totalUnit() + " · 已用 "
+                    + ManualTraffic.display(manual.used()) + " " + manual.usedUnit());
+            trafficTime.setText("手动配置");
+        } else {
+            traffic.setText(trafficReady ? stored.traffic + " " + UNITS[stored.unit]
+                    : sim == null || automatic ? "待查询" : "待设置");
+            boolean totalReady = sameSim && stored.hasTotal(now);
+            cap.setVisibility(totalReady ? View.VISIBLE : View.GONE);
+            cap.setText(totalReady ? "总额 " + totalAmount(stored) : "");
+            trafficTime.setText(trafficReady ? updateTime(stored.trafficTime)
+                    : queryHint(sim, currentCarrier == null ? null : currentCarrier.trafficPage));
+        }
+        manualTrafficButton.setEnabled(sim != null);
+        manualTrafficButton.setText(manual == null ? "手动配置流量" : "编辑流量配置");
+        Long manualBalance = sim == null ? null : Snapshot.manualBalance(this, sim);
+        if (manualBalance == null) {
+            balance.setText(balanceReady ? ManualBalance.display(stored.balanceCents) + " 元"
+                    : sim == null || automatic ? "待查询" : "待设置");
+            balanceTime.setText(balanceReady ? updateTime(stored.balanceTime)
+                    : queryHint(sim, currentCarrier == null ? null : currentCarrier.balancePage));
+        } else {
+            balance.setText(ManualBalance.display(manualBalance) + " 元");
+            balanceTime.setText("手动设置");
+        }
+        manualBalanceButton.setEnabled(sim != null);
+        manualBalanceButton.setText(manualBalance == null ? "手动设置话费" : "编辑话费余额");
         displaySwitch.setChecked(Snapshot.panelEnabled(this));
         launcherSwitch.setChecked(launcherHidden());
     }
 
     private String queryHint(MobileSim.Card sim, String page) {
+        if (page == null) return "";
         if (sim != null && sim.number == null) return "系统暂未提供手机号";
-        return page == null ? "" : "打开「" + page + "」";
+        return "打开「" + page + "」";
     }
 
     private static String totalAmount(Snapshot stored) {
@@ -349,6 +396,173 @@ public final class SetupActivity extends Activity {
         addBelow(sheet, text(card.number == null ? "系统暂未提供手机号" : card.number, 19, R.color.ink), 10, -1);
         addBelow(sheet, actionButton("关闭", dialog::dismiss, R.color.accent_surface, R.color.accent), 12, -1);
         showSheet(dialog);
+    }
+
+    private void showManualTraffic() {
+        MobileSim.Card sim = selectedCard();
+        if (sim == null) return;
+        ManualTraffic current = Snapshot.manualTraffic(this, sim);
+        LinearLayout sheet = numberSheet("手动配置流量");
+        Dialog dialog = manualSheet(sheet, sim);
+        addBelow(sheet, text("填写任意两项，剩下一项自动计算。手动额度固定显示。", 14, R.color.muted), 5, -1);
+        TrafficInput total = trafficInput(sheet, "流量总额", current == null ? ManualTraffic.Unit.GB : current.totalUnit());
+        TrafficInput used = trafficInput(sheet, "已用流量", current == null ? ManualTraffic.Unit.GB : current.usedUnit());
+        TrafficInput remaining = trafficInput(sheet, "剩余流量",
+                current == null ? ManualTraffic.Unit.GB : current.remainingUnit());
+        if (current != null) {
+            total.amount.setText(ManualTraffic.display(current.total()));
+            used.amount.setText(ManualTraffic.display(current.used()));
+        }
+        TrafficInput[] fields = {total, used, remaining};
+        TextView error = manualError(sheet);
+        Runnable update = () -> {
+            error.setVisibility(View.GONE);
+            previewManualTraffic(fields);
+        };
+        TextWatcher preview = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable text) { update.run(); }
+        };
+        AdapterView.OnItemSelectedListener unitPreview = new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { update.run(); }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        };
+        for (TrafficInput field : fields) {
+            field.amount.addTextChangedListener(preview);
+            field.selector.setOnItemSelectedListener(unitPreview);
+        }
+        update.run();
+        manualActions(sheet, dialog, sim, error, () -> Snapshot.setManualTraffic(this, sim, readManualTraffic(fields)),
+                current == null ? null : () -> Snapshot.setManualTraffic(this, sim, null));
+    }
+
+    private void showManualBalance() {
+        MobileSim.Card sim = selectedCard();
+        if (sim == null) return;
+        Long current = Snapshot.manualBalance(this, sim);
+        LinearLayout sheet = numberSheet("手动设置话费");
+        Dialog dialog = manualSheet(sheet, sim);
+        EditText amount = numberInput(true);
+        addAmountLabel(sheet, amount, "剩余话费（元）");
+        addBelow(sheet, amount, 0, -1);
+        if (current != null) amount.setText(ManualBalance.display(current));
+        TextView error = manualError(sheet);
+        manualActions(sheet, dialog, sim, error,
+                () -> Snapshot.setManualBalance(this, sim, ManualBalance.parse(amount.getText().toString())),
+                current == null ? null : () -> Snapshot.setManualBalance(this, sim, null));
+    }
+
+    @SuppressWarnings("deprecation")
+    private Dialog manualSheet(LinearLayout sheet, MobileSim.Card sim) {
+        sheet.setFocusableInTouchMode(true);
+        Dialog dialog = sheetDialog(sheet);
+        dialog.setCanceledOnTouchOutside(false);
+        // 调整浮窗高度，使键盘打开时仍能滚动到保存按钮。
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        addBelow(sheet, text(sim.label(), 14, R.color.muted), 5, -1);
+        return dialog;
+    }
+
+    private TextView manualError(LinearLayout sheet) {
+        TextView error = text("", 14, R.color.ink);
+        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        error.setVisibility(View.GONE);
+        addBelow(sheet, error, 6, -1);
+        return error;
+    }
+
+    private void manualActions(LinearLayout sheet, Dialog dialog, MobileSim.Card sim, TextView error,
+                               Runnable save, Runnable clear) {
+        addBelow(sheet, actionButton("保存", () -> {
+            try {
+                save.run();
+                dialog.dismiss();
+                refresh();
+            } catch (IllegalArgumentException invalid) {
+                error.setText(invalid.getMessage());
+                error.setVisibility(View.VISIBLE);
+            }
+        }, R.color.accent, R.color.on_accent), 12, -1);
+        if (clear != null) {
+            String reset = sim.carrier.supportsAutomatic() ? "恢复自动读取" : "清除手动设置";
+            addBelow(sheet, actionButton(reset, () -> {
+                clear.run();
+                dialog.dismiss();
+                refresh();
+            }, R.color.accent_surface, R.color.accent), 7, -1);
+        }
+        addBelow(sheet, actionButton("取消", dialog::dismiss, R.color.surface, R.color.accent), 5, -1);
+        sheet.requestFocus();
+        showSheet(dialog);
+    }
+
+    private TrafficInput trafficInput(LinearLayout sheet, String label, ManualTraffic.Unit initial) {
+        EditText amount = numberInput(false);
+        addAmountLabel(sheet, amount, label);
+        Spinner units = new Spinner(this, Spinner.MODE_DROPDOWN);
+        units.setContentDescription(label + "单位");
+        ArrayAdapter<ManualTraffic.Unit> choices = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                ManualTraffic.Unit.values());
+        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        units.setAdapter(choices);
+        units.setSelection(initial.ordinal());
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(amount, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(units, new LinearLayout.LayoutParams(dp(94), dp(48)));
+        addBelow(sheet, row, 0, -1);
+        return new TrafficInput(amount, units);
+    }
+
+    private EditText numberInput(boolean signed) {
+        EditText field = new EditText(this);
+        field.setId(View.generateViewId());
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL
+                | (signed ? InputType.TYPE_NUMBER_FLAG_SIGNED : 0));
+        Pattern valid = signed ? SIGNED_DECIMAL_INPUT : DECIMAL_INPUT;
+        // 按整体编辑结果过滤，粘贴混有字母或单位的内容时保留原值，避免把 1e3 悄悄变成 13。
+        field.setFilters(new InputFilter[]{(source, start, end, dest, from, to) -> {
+            String updated = dest.subSequence(0, from).toString() + source.subSequence(start, end)
+                    + dest.subSequence(to, dest.length());
+            return valid.matcher(updated).matches() ? null : dest.subSequence(from, to);
+        }});
+        field.setTextColor(getColor(R.color.ink));
+        field.setHintTextColor(getColor(R.color.muted));
+        return field;
+    }
+
+    private void addAmountLabel(LinearLayout sheet, EditText field, String label) {
+        TextView title = text(label, 14, R.color.muted);
+        title.setLabelFor(field.getId());
+        addBelow(sheet, title, 9, -1);
+    }
+
+    private record TrafficInput(EditText amount, Spinner selector) {
+        String value() { return amount.getText().toString(); }
+        ManualTraffic.Unit unit() { return (ManualTraffic.Unit) selector.getSelectedItem(); }
+    }
+
+    private static ManualTraffic readManualTraffic(TrafficInput[] fields) {
+        return ManualTraffic.parse(fields[0].value(), fields[0].unit(), fields[1].value(), fields[1].unit(),
+                fields[2].value(), fields[2].unit());
+    }
+
+    private static void previewManualTraffic(TrafficInput[] fields) {
+        for (TrafficInput field : fields) field.amount.setHint("");
+        try {
+            ManualTraffic value = readManualTraffic(fields);
+            BigDecimal[] amounts = {value.total(), value.used(), value.remaining()};
+            // 换用另一项计算时，预览值保持为空白输入，用户可以直接填入自己的数字。
+            for (int index = 0; index < fields.length; index++) {
+                EditText amount = fields[index].amount;
+                if (amount.length() == 0) amount.setHint(ManualTraffic.display(amounts[index]));
+            }
+        } catch (IllegalArgumentException incomplete) {
+            // 编辑中的输入可以不完整，只在保存时提示具体原因。
+        }
     }
 
     private LinearLayout numberSheet(String title) {
@@ -434,7 +648,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void openCarrier() {
-        if (currentCarrier == null) return;
+        if (currentCarrier == null || !currentCarrier.supportsAutomatic()) return;
         Intent launch = getPackageManager().getLaunchIntentForPackage(currentCarrier.packageName);
         if (launch == null) {
             Toast.makeText(this, "请先安装" + currentCarrier.label + " App", Toast.LENGTH_SHORT).show();

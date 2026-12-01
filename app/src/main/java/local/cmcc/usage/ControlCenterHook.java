@@ -58,12 +58,17 @@ public final class ControlCenterHook implements IXposedHookLoadPackage {
             int timeColumn = value.getColumnIndex("carrier_read_at");
             int totalColumn = value.getColumnIndex("carrier_total_bytes");
             int usedColumn = value.getColumnIndex("carrier_used_bytes");
+            int manualColumn = value.getColumnIndex("manual_traffic");
             boolean showingNativeUsage = false;
             while (value.moveToNext()) {
                 String traffic = value.isNull(1) ? null : value.getString(1);
                 String unit = value.isNull(2) ? null : value.getString(2);
                 String balance = value.isNull(3) ? null
                         : BigDecimal.valueOf(value.getLong(3), 2).toPlainString();
+                if (manualColumn >= 0 && value.getInt(manualColumn) == 1) {
+                    readings.put(value.getString(0), new PanelReading(traffic, unit, "1", balance, true));
+                    continue;
+                }
                 long total = totalColumn < 0 ? -1 : value.getLong(totalColumn);
                 long used = usedColumn < 0 ? -1 : value.getLong(usedColumn);
                 String[] system = timeColumn < 0 || subscriptionColumn < 0 ? null
@@ -107,7 +112,7 @@ public final class ControlCenterHook implements IXposedHookLoadPackage {
                 for (int index = 0; index < row.length; index++) {
                     row[index] = original.isNull(index) ? null : original.getString(index);
                 }
-                // 原生校正和已确认的超额读数都可更新系统结果，其它查询快照只补齐空值。
+                // 手动额度、原生校正和已确认的超额读数优先，其它查询快照只补齐空值。
                 PanelReading reading = readings.get(row[slotColumn]);
                 if (reading != null) {
                     if (reading.traffic != null && reading.unit != null

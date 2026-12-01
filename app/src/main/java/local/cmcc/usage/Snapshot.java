@@ -12,7 +12,7 @@ import java.security.NoSuchAlgorithmException;
 final class Snapshot {
     static final Uri URI = Uri.parse("content://local.cmcc.usage.snapshot/latest");
     static final String[] COLUMNS = {"slot", "traffic", "unit", "balance_cents", "subscription_id",
-            "carrier_read_at", "carrier_total_bytes", "carrier_used_bytes"};
+            "carrier_read_at", "carrier_total_bytes", "carrier_used_bytes", "manual_traffic"};
     static final String CAPTURE_LOG = "运营商流量基准已更新";
     private static final long MAX_AGE_MS = 24L * 60 * 60 * 1000;
     private static final long WRITE_INTERVAL_MS = 60_000L;
@@ -43,6 +43,37 @@ final class Snapshot {
 
     static Snapshot load(Context context, MobileSim.Card sim) {
         return new Snapshot(preferences(context, sim));
+    }
+
+    static ManualTraffic manualTraffic(Context context, MobileSim.Card sim) {
+        // 每张卡的手动额度单独保存，系统未提供号码时也可按订阅识别，自动查询可继续更新自己的缓存。
+        String saved = manualPreferences(context).getString(Integer.toString(sim.subscriptionId), null);
+        return saved == null ? null : ManualTraffic.decode(saved);
+    }
+
+    static void setManualTraffic(Context context, MobileSim.Card sim, ManualTraffic value) {
+        String key = Integer.toString(sim.subscriptionId);
+        SharedPreferences.Editor edit = manualPreferences(context).edit();
+        if (value == null) edit.remove(key);
+        else edit.putString(key, value.encode());
+        edit.apply();
+    }
+
+    static Long manualBalance(Context context, MobileSim.Card sim) {
+        long cents = manualPreferences(context).getLong("balance_" + sim.subscriptionId, Long.MIN_VALUE);
+        return cents == Long.MIN_VALUE ? null : cents;
+    }
+
+    static void setManualBalance(Context context, MobileSim.Card sim, Long cents) {
+        String key = "balance_" + sim.subscriptionId;
+        SharedPreferences.Editor edit = manualPreferences(context).edit();
+        if (cents == null) edit.remove(key);
+        else edit.putLong(key, cents);
+        edit.apply();
+    }
+
+    private static SharedPreferences manualPreferences(Context context) {
+        return context.getSharedPreferences("manual_traffic", Context.MODE_PRIVATE);
     }
 
     static synchronized void save(Context context, MobileSim.Card sim, CarrierReadings readings,

@@ -29,14 +29,23 @@ public final class LocalUsageProvider extends ContentProvider {
         try {
             long now = System.currentTimeMillis();
             for (MobileSim.Card sim : MobileSim.active(getContext())) {
+                ManualTraffic manual = Snapshot.manualTraffic(getContext(), sim);
                 Snapshot value = Snapshot.load(getContext(), sim);
-                if (!value.matches(sim)) continue;
-                boolean traffic = value.hasTraffic(now);
-                boolean balance = value.hasBalance(now);
-                if (traffic || balance || value.totalBytes > 0) {
+                boolean matched = value.matches(sim);
+                Long balance = Snapshot.manualBalance(getContext(), sim);
+                if (balance == null && matched && value.hasBalance(now)) balance = value.balanceCents;
+                if (manual != null) {
+                    // 手动额度只覆盖展示，退出手动模式时可直接恢复当前的自动读数和手机管家统计。
+                    result.addRow(new Object[]{sim.slot, manual.panelRemaining(), manual.panelUnit(), balance,
+                            sim.subscriptionId, 0L, -1L, -1L, 1});
+                    continue;
+                }
+                boolean traffic = matched && value.hasTraffic(now);
+                long total = matched ? value.totalBytes : -1;
+                if (traffic || balance != null || total > 0) {
                     result.addRow(new Object[]{sim.slot, traffic ? value.traffic : null,
-                            traffic ? value.unit : null, balance ? value.balanceCents : null,
-                            sim.subscriptionId, value.trafficTime, value.totalBytes, value.usedBytes});
+                            traffic ? value.unit : null, balance, sim.subscriptionId,
+                            matched ? value.trafficTime : 0L, total, matched ? value.usedBytes : -1L, 0});
                 }
             }
         } finally {
